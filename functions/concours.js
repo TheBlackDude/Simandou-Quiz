@@ -1,13 +1,15 @@
 /* Gouvernement QCM — Concours en direct (épreuves successives devant jury, données séparées du quiz public).
    Une seule Cloud Function « concours » (action dans la requête) :
-   - participants (connexion anonyme) : state, join, start, submit ;
+   - participants (connexion anonyme) : state, join, start, progress (score en direct après chaque réponse), submit ;
    - administrateurs (connexion Google + admins/{email}) : list, create, update, activate, open, block, unblock, close,
      next, back, qualify, reset, delete.
    Données : events/{id} (état public de l'épreuve, lu en temps réel par les navigateurs), events/{id}/participants/{uid},
    events/{id}/attempts/{uid_étape}, events/{id}/private/pin (code d'accès), events/{id}/meta/counter (numéros).
    Règles : 1 tentative par appareil et par étape ; envoi refusé hors statut « open », après la fin du compte à rebours
    (tolérance réseau GRACE_MS pour les envois automatiques partis à zéro) ou sans qualification pour l'étape ;
-   classement = score décroissant puis temps croissant (mesuré par le serveur entre start et submit). */
+   classement = score décroissant puis temps croissant (mesuré par le serveur entre start et submit).
+   Chaque épreuve porte sur les N_CONCOURS questions retenues par quiz (champ « concours » de questions.json) ; le score
+   en direct (lok, lans, lres) n'est lisible que par les administrateurs (écran de projection), jamais par le participant. */
 'use strict';
 const lib = require('./concours_lib');
 
@@ -21,8 +23,9 @@ module.exports = function (ctx) {
   const slug = s => String(s || '').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g, '').replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 24) || 'concours';
   const cleanPin = p => String(p || '').replace(/\D/g, '').slice(0, 8);
   const cleanPhone = p => String(p || '').replace(/[^\d+ ]/g, '').trim().slice(0, 20);
-  const keyOf = quiz => [].concat(...BANK.quizzes[quiz].sections);
-  const itemsOf = quiz => [].concat(...(BANK.quizzes[quiz].items || []));
+  const pickOf = quiz => { const all = [].concat(...BANK.quizzes[quiz].sections); const sel = BANK.quizzes[quiz].concours; return Array.isArray(sel) && sel.length ? sel : all.map((_, i) => i); };
+  const keyOf = quiz => { const all = [].concat(...BANK.quizzes[quiz].sections); return pickOf(quiz).map(i => all[i]); };
+  const itemsOf = quiz => { const all = [].concat(...(BANK.quizzes[quiz].items || [])); return pickOf(quiz).map(i => all[i]).filter(Boolean); };
   const attId = (uid, k) => uid + '_' + k;
   // Firestore n'accepte pas les tableaux imbriqués : les permutations d'options sont stockées à plat (4 entiers par question).
   const OPTS = 4, flat = perms => [].concat(...perms), permOf = a => Array.from({ length: a.order.length }, (_, i) => a.perm.slice(i * OPTS, i * OPTS + OPTS));
@@ -43,7 +46,8 @@ module.exports = function (ctx) {
   async function pState(uid) {
     const ev = await activeEvent(); if (!ev) return { event: null, now: Date.now() };
     const [ps, attempts] = await Promise.all([evRef(ev.id).collection('participants').doc(uid).get(), myHistory(ev.id, uid)]);
-    return { event: ev, me: ps.exists ? ps.data() : null, attempts, qualified: ps.exists && isQualified(ev, uid, ev.stage), now: Date.now() };
+    const st = (ev.stages || [])[ev.stage];
+    return { event: ev, me: ps.exists ? ps.data() : null, attempts, qualified: ps.exists && isQualified(ev, uid, ev.stage), nq: st && BANK.quizzes[st.quiz] ? keyOf(st.quiz).length : null, now: Date.now() };
   }
   async function pJoin(uid, d) {
     const ev = await needActive();
@@ -82,27 +86,49 @@ module.exports = function (ctx) {
       if (!ps.exists) throw fail('failed-precondition', 'not-joined');
       if (as.exists) return as.data();
       const p = ps.data(), order = lib.shuffled(key.length), perm = flat(order.map(() => lib.shuffled(OPTS)));
-      const na = { uid, num: p.num, name: p.name, stage: k, quiz: st.quiz, tot: key.length, order, perm, startedMs: t, startedAt: ts(), submitted: false };
+      const na = { uid, num: p.num, name: p.name, stage: k, quiz: st.quiz, tot: key.length, order, perm, startedMs: t, startedAt: ts(), submitted: false, lok: 0, lans: 0, lres: [], lms: 0 };
       tx.set(aRef, na); return na;
     });
     if (a.submitted) throw fail('failed-precondition', 'done');
     const perm = permOf(a), questions = a.order.map((qi, i) => ({ q: items[qi].q, opts: perm[i].map(j => items[qi].opts[j]) }));
     return { questions, startedMs: a.startedMs, deadlineMs: ev.deadlineMs, tot: a.tot, stage: k, quiz: st.quiz, now: Date.now() };
   }
-  async function pSubmit(uid, d) {
-    const ev = await needActive(), k = ev.stage, t = Date.now();
+  /** Contrôles communs à progress et submit ; renvoie la clé et les réponses (positions affichées) validées. */
+  function checkAnswers(ev, uid, k, t, d) {
     if (Number.isInteger(d.stage) && d.stage !== k) throw fail('failed-precondition', 'stage');
     checkPlayable(ev, uid, k);
     if (t > ev.deadlineMs + GRACE_MS) throw fail('failed-precondition', 'expired');
     const st = stageOf(ev, k), key = keyOf(st.quiz);
     const answers = Array.isArray(d.answers) ? d.answers.map(c => Number.isInteger(c) ? c : null) : null;
     if (!answers || answers.length !== key.length) throw fail('invalid-argument', 'Nombre de réponses incorrect.');
+    return { key, answers };
+  }
+  // Score en direct : le téléphone envoie l'état courant de ses réponses après chaque choix ; le serveur corrige et
+  // l'écran de projection (administrateur) l'affiche. Rien n'est renvoyé au participant (pas de corrigé pendant l'épreuve).
+  async function pProgress(uid, d) {
+    const ev = await needActive(), k = ev.stage, t = Date.now();
+    const { key, answers } = checkAnswers(ev, uid, k, t, d);
+    const aRef = evRef(ev.id).collection('attempts').doc(attId(uid, k));
+    const r = await db.runTransaction(async tx => {
+      const as = await tx.get(aRef); if (!as.exists) throw fail('failed-precondition', 'not-started');
+      const a = as.data(); if (a.submitted) return { already: true };
+      const g = lib.gradeShuffled(key, a.order, permOf(a), answers);
+      tx.update(aRef, { lok: g.ok, lans: g.answered, lres: g.results.map((ok, i) => Number.isInteger(answers[i]) ? (ok ? 1 : 0) : null), lms: Math.max(0, t - a.startedMs), progressMs: t });
+      return { answered: g.answered };
+    });
+    return { answered: r.answered === undefined ? null : r.answered, already: !!r.already, now: Date.now() };
+  }
+  async function pSubmit(uid, d) {
+    const ev = await needActive(), k = ev.stage, t = Date.now();
+    const { key, answers } = checkAnswers(ev, uid, k, t, d);
     const aRef = evRef(ev.id).collection('attempts').doc(attId(uid, k));
     const r = await db.runTransaction(async tx => {
       const as = await tx.get(aRef); if (!as.exists) throw fail('failed-precondition', 'not-started');
       const a = as.data(); if (a.submitted) return { already: true, a };
       const g = lib.gradeShuffled(key, a.order, permOf(a), answers);
-      const upd = { submitted: true, submittedMs: t, submittedAt: ts(), ok: g.ok, ms: Math.max(0, t - a.startedMs), answers, answered: g.answered, auto: !!d.auto };
+      const ms = Math.max(0, t - a.startedMs);
+      const upd = { submitted: true, submittedMs: t, submittedAt: ts(), ok: g.ok, ms, answers, answered: g.answered, auto: !!d.auto,
+        lok: g.ok, lans: g.answered, lres: g.results.map((ok, i) => Number.isInteger(answers[i]) ? (ok ? 1 : 0) : null), lms: ms };
       tx.update(aRef, upd); return { a: Object.assign(a, upd) };
     });
     return { ok: r.a.ok, tot: r.a.tot, ms: r.a.ms, answered: r.a.answered, submittedMs: r.a.submittedMs, already: !!r.already, now: Date.now() };
@@ -110,9 +136,11 @@ module.exports = function (ctx) {
 
   /* ---------- administration ---------- */
   const stagesOf = d => { try { return lib.normStages(d.stages, QUIZ_IDS); } catch (e) { throw fail('invalid-argument', e.message); } };
-  async function aList() {
+  async function aList() { // réservé aux administrateurs : le code d'accès de chaque concours est joint (affiché dans la régie et dans la salle)
     const s = await db.collection('events').orderBy('createdMs', 'desc').limit(50).get();
-    return { events: s.docs.map(x => Object.assign({ id: x.id }, x.data())), quizzes: QUIZ_IDS.map(id => ({ id, title: BANK.quizzes[id].title })), now: Date.now() };
+    const pins = await Promise.all(s.docs.map(x => x.ref.collection('private').doc('pin').get()));
+    return { events: s.docs.map((x, i) => Object.assign({ id: x.id, pin: (pins[i].exists && pins[i].get('pin')) || '' }, x.data())),
+      quizzes: QUIZ_IDS.map(id => ({ id, title: BANK.quizzes[id].title, n: keyOf(id).length })), now: Date.now() };
   }
   async function aCreate(auth, d) {
     const name = cleanName(d.name) || 'Concours', stages = stagesOf(d), pin = cleanPin(d.pin);
@@ -204,7 +232,7 @@ module.exports = function (ctx) {
 
   return onCall(Object.assign({ timeoutSeconds: 60, memory: '512MiB' }, callOpts), async req => {
     const auth = requireAuth(req), d = req.data || {}, action = String(d.action || '');
-    const P = { state: () => pState(auth.uid), join: () => pJoin(auth.uid, d), start: () => pStart(auth.uid), submit: () => pSubmit(auth.uid, d) };
+    const P = { state: () => pState(auth.uid), join: () => pJoin(auth.uid, d), start: () => pStart(auth.uid), progress: () => pProgress(auth.uid, d), submit: () => pSubmit(auth.uid, d) };
     if (P[action]) return P[action]();
     const A = { list: () => aList(), create: () => aCreate(auth, d), update: () => aUpdate(d), activate: () => aActivate(d), open: () => aOpen(d),
       block: () => setStatus(d, ['open'], 'blocked'), unblock: () => setStatus(d, ['blocked'], 'open'), close: () => aClose(d), next: () => aNext(d), back: () => aBack(d),
