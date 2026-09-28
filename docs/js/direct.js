@@ -1,6 +1,8 @@
 /* Gouvernement QCM — régie du concours en direct.
    - window.QCM_REGIE.mountAdmin(el, backend) : panneau de commande sur /admin (créer, activer, démarrer 10/7/5 min,
-     bloquer, débloquer, clôturer et qualifier, étape suivante, repêchage, réinitialiser).
+     bloquer, débloquer, clôturer et qualifier, étape suivante, repêchage, réinitialiser) ; à la fin du concours, la liste des
+     lauréats avec un bouton Enregistrer / Imprimer (PDF) par certificat et un bouton pour tous les imprimer d'un coup, afin que
+     n'importe quel administrateur connecté puisse les télécharger et les imprimer pendant la proclamation.
    - page /direct : écran de projection (code d'accès pendant les inscriptions, score en direct de chaque participant
      pendant l'épreuve — réponses justes / fausses question par question, chrono —, classement, puis certificats des
      lauréats avec bouton Enregistrer / Imprimer). Les deux lisent events/{id} et ses tentatives en temps réel (administrateur). */
@@ -61,7 +63,7 @@
   }
   function loop() {
     if (!S.ev) return;
-    document.querySelectorAll('[data-rg-timer]').forEach(el => { const left = S.ev.deadlineMs ? S.ev.deadlineMs - now() : 0; el.textContent = S.ev.deadlineMs && S.ev.status !== 'waiting' ? mmss(left) : '—'; el.classList.toggle('warn', !!S.ev.deadlineMs && left < 60000 && left > 0); el.classList.toggle('zero', !!S.ev.deadlineMs && left <= 0); });
+    document.querySelectorAll('[data-rg-timer]').forEach(el => { const left = S.ev.deadlineMs ? S.ev.deadlineMs - now() : 0; el.textContent = S.ev.deadlineMs && isLive(S.ev) ? mmss(left) : '—'; el.classList.toggle('warn', isLive(S.ev) && !!S.ev.deadlineMs && left < 60000 && left > 0); el.classList.toggle('zero', isLive(S.ev) && !!S.ev.deadlineMs && left <= 0); });
     document.querySelectorAll('[data-rg-elapsed]').forEach(el => { el.textContent = clock(Math.max(0, now() - Number(el.dataset.rgElapsed))); });
     // Fin du compte à rebours : le serveur refuse déjà tout envoi ; 12 s après, la régie clôture et qualifie automatiquement.
     if (S.ev.status === 'open' && S.ev.deadlineMs && now() > S.ev.deadlineMs + AUTO_CLOSE && !S.autoClosing && !S.busy) { S.autoClosing = true; call('close'); }
@@ -88,7 +90,7 @@
         '<div class="rgtimer' + (ev.status === 'blocked' ? ' paused' : '') + '" data-rg-timer>—</div></div>' +
         '<div class="kpis">' + kpi(S.joined, 'Inscrits') + kpi(inRoom(), 'En lice à cette étape') + kpi(started - done, 'En cours') + kpi(done, 'Ont envoyé') + '</div>' +
         '<div class="rgbtns">' + buttons(ev, exp) + '</div>' +
-        (ev.status === 'finished' ? '<p class="note">Concours terminé : les certificats des lauréats sont affichés sur l\'écran de projection.</p>' : '') +
+        (ev.status === 'finished' ? certsPanelHtml(ev) : '') +
         '<details' + (started ? ' open' : '') + '><summary>' + (live ? 'Score en direct (' + started + ' en lice, ' + done + ' ont envoyé)' : 'Classement de l\'étape (' + done + ')') + '</summary>' + boardHtml((live ? liveList(S.attempts) : ranked).slice(0, 20), st.quota, true, live) + '</details>' +
         '<div class="row" style="justify-content:flex-start"><label class="muted" style="font-size:13px">Repêcher un participant pour cette étape (n°) <input id="rgNum" type="number" min="1" style="width:90px;font:inherit;padding:6px"></label><button class="btn small ghost" data-rg-qualify' + (k === 0 ? ' disabled title="À la première étape, tous les inscrits sont en lice"' : '') + '>Repêcher</button>' +
         '<span style="flex:1"></span>' + (S.confirmReset ? '<span class="muted" style="font-size:13px">Supprimer inscrits et résultats de ce concours ?</span><button class="btn small" style="background:#C8432F;border-color:#C8432F" data-rg-reset-yes>Oui, réinitialiser</button><button class="btn small ghost" data-rg-reset-no>Annuler</button>' : '<button class="btn small ghost" data-rg-reset>Réinitialiser le concours</button>' + (!ev.active ? '<button class="btn small ghost" data-rg-delete>Supprimer</button>' : '')) + '</div>' +
@@ -156,10 +158,21 @@
       (S.msg ? '<p class="note" style="color:#B45309">' + esc(S.msg) + '</p>' : '') + '</div>';
     return h;
   }
+  /** Régie (/admin) : lauréats du concours terminé, avec téléchargement / impression des certificats par tout administrateur. */
+  function certsPanelHtml(ev) {
+    const w = ev.winners || [];
+    if (!w.length) return '<p class="note">Concours terminé : aucun lauréat (aucune réponse envoyée à la finale).</p>';
+    return '<div class="rgcerts"><div class="row" style="justify-content:space-between;align-items:center;margin-top:0"><div><h4 style="margin:0">Certificats des lauréats</h4><p class="note" style="margin:4px 0 0">Concours terminé : les certificats sont affichés sur l\'écran de projection. Ici, chaque administrateur peut les enregistrer en PDF ou les imprimer (dans la boîte d\'impression, choisir l\'imprimante ou « Enregistrer au format PDF », format A4 paysage).</p></div>' +
+      '<button class="btn gold" data-rg-print-all>Imprimer les ' + w.length + ' certificats (PDF)</button></div>' +
+      '<div class="tablewrap"><table class="board compact"><thead><tr><th>#</th><th>N°</th><th>Lauréat</th><th class="num">Score</th><th class="num">Temps</th><th></th></tr></thead><tbody>' +
+      w.map((x, i) => '<tr class="in"><td class="rank">' + x.rank + '</td><td class="muted">' + pad3(x.num) + '</td><td>' + esc(x.name) + '</td><td class="num"><b>' + x.ok + '</b><span class="pct"> / ' + x.tot + '</span></td><td class="num">' + dur(x.ms) + '</td><td class="num"><button class="btn small ghost" data-rg-print="' + i + '">Enregistrer / Imprimer (PDF)</button></td></tr>').join('') +
+      '</tbody></table></div></div>';
+  }
   function winnersHtml(ev) {
     const w = ev.winners, n0 = ((ev.results || {})[0] || {}).joined || ((ev.results || {})[0] || {}).n || w.length;
     return '<div class="winners"><div class="eyebrow">Proclamation des résultats</div><h2>Lauréats du concours</h2>' +
       '<div class="podium">' + w.map(x => '<div class="wcard r' + x.rank + '"><span class="medal ' + medalKey(x.rank) + '">' + ordinal(x.rank) + '</span><b>' + esc(x.name) + '</b><span>N° ' + pad3(x.num) + ' · ' + x.ok + ' / ' + x.tot + ' · ' + dur(x.ms) + '</span></div>').join('') + '</div>' +
+      '<div class="row" style="justify-content:center;margin:0 0 14px"><button class="btn gold" data-rg-print-all>Enregistrer / Imprimer les ' + w.length + ' certificats (PDF)</button></div>' +
       '<div class="certs">' + w.map((x, i) => '<div class="certwrap"><div class="certstage"><div class="certbox2">' + certHtml(x, ev, n0) + '</div></div><button class="btn gold" data-rg-print="' + i + '">Enregistrer / Imprimer le certificat (PDF)</button></div>').join('') + '</div></div>';
   }
   const medalKey = r => r === 1 ? 'or' : r === 2 ? 'argent' : r === 3 ? 'bronze' : 'laur';
@@ -179,10 +192,13 @@
   function fitCerts() {
     document.querySelectorAll('.certstage').forEach(st => { const c = st.querySelector('.cert'); if (!c) return; const w = c.offsetWidth, h = c.offsetHeight, scale = Math.min(1, st.clientWidth / w); c.style.transform = 'scale(' + scale + ')'; st.style.height = Math.round(h * scale) + 'px'; });
   }
-  function printCert(i) {
-    const w = S.ev && S.ev.winners && S.ev.winners[i]; if (!w) return;
+  /** Ouvre la boîte d'impression du navigateur (imprimante ou « Enregistrer au format PDF ») avec un certificat par page A4 paysage. */
+  function printCert(i) { printCerts([i]); }
+  function printCerts(idx) {
+    const ev = S.ev, all = (ev && ev.winners) || [], list = idx.map(i => all[i]).filter(Boolean); if (!list.length) return;
     const root = document.getElementById('certRoot'); if (!root) return;
-    root.innerHTML = '<div class="cert-overlay"><div class="cert-stage">' + certHtml(w, S.ev, ((S.ev.results || {})[0] || {}).joined || w.tot) + '</div></div>';
+    const n0 = ((ev.results || {})[0] || {}).joined || ((ev.results || {})[0] || {}).n || all.length;
+    root.innerHTML = '<div class="cert-overlay' + (list.length > 1 ? ' multi' : '') + '">' + list.map((w, j) => '<div class="cert-stage' + (j < list.length - 1 ? ' pg' : '') + '">' + certHtml(w, ev, n0) + '</div>').join('') + '</div>';
     document.body.classList.add('printing');
     const done = () => { document.body.classList.remove('printing'); root.innerHTML = ''; };
     window.addEventListener('afterprint', done, { once: true });
@@ -227,6 +243,7 @@
     else if (d.rgResetYes !== undefined) { S.confirmReset = false; await call('reset'); }
     else if (d.rgDelete !== undefined) { const r = await call('delete'); if (r) { S.id = ''; await loadList(); } }
     else if (d.rgPrint !== undefined) printCert(+d.rgPrint);
+    else if (d.rgPrintAll !== undefined) printCerts(((S.ev && S.ev.winners) || []).map((_, i) => i));
   });
   document.addEventListener('change', e => { if (e.target.matches && e.target.matches('[data-rg-select]') && S.root && S.root.contains(e.target)) { S.id = e.target.value; store.set('rgEvent', S.id); if (LIVE_PAGE) history.replaceState(null, '', '?event=' + encodeURIComponent(S.id)); watch(); } });
   window.addEventListener('resize', fitCerts);

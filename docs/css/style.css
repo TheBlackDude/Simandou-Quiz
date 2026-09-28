@@ -120,6 +120,8 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
 .cert-overlay .bar-top{display:flex;justify-content:center;gap:10px;margin-bottom:14px}
 .cert-overlay .bar-top .btn.ghost{color:#fff;border-color:rgba(255,255,255,.4)}
 .cert-stage{margin:0 auto;overflow:hidden}
+.cert-overlay.multi .cert-stage{margin-bottom:12px}
+.rgcerts{margin:14px 0;padding:14px;border:1px solid var(--gold);border-radius:6px;background:rgba(232,168,88,.08)}
 .cert-stage .cert{transform-origin:top left}
 .cert{width:297mm;height:210mm;background:#FFFFFF;color:#121826;position:relative;font-family:Jost,"Century Gothic",sans-serif;overflow:hidden;box-shadow:0 12px 40px rgba(0,0,0,.4)}
 .cert .frame{position:absolute;inset:9mm;border:1.6mm solid #2A6396}
@@ -160,6 +162,8 @@ td.num{text-align:right;font-variant-numeric:tabular-nums;white-space:nowrap}
   body.printing > *:not(#certRoot){display:none !important}
   #certRoot{display:block}
   .cert-overlay{position:static;background:none;padding:0;overflow:visible;width:297mm;height:210mm}
+  .cert-overlay.multi{height:auto}
+  .cert-stage.pg{page-break-after:always;break-after:page}
   .cert-overlay .bar-top{display:none}
   .cert-stage{width:297mm !important;height:210mm !important;overflow:visible;margin:0}
   .cert-stage .cert{transform:none !important}
