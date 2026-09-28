@@ -59,8 +59,8 @@ function goodIndexes(quiz, questions) {
   } else if (cmd === 'join') {
     const first = await call(st.users[0], 'state'); const ev = first.event; if (!ev) throw new Error('Aucun concours actif : activez-le dans la régie.');
     const pin = process.env.SIM_PIN || st.pin || ''; if (!pin) throw new Error('Indiquez le code d\'accès : SIM_PIN=1234 node tools/sim_prod.js join');
-    st.pin = pin; save(st); let ok = 0, dup = 0, ko = 0; const t0 = Date.now();
-    await pool(st.users, 12, async u => { try { const r = await call(u, 'join', { name: u.name, pin }); u.num = r.me.num; ok++; } catch (e) { if (e.code === 'FAILED_PRECONDITION' || /already/i.test(e.message)) dup++; else { ko++; if (ko < 4) console.log('  refus : ' + u.name + ' → ' + e.code + ' ' + e.message); } } process.stdout.write('\r  inscrits : ' + ok + '  (refus : ' + ko + ')'); await sleep(rnd(0, 250)); });
+    st.pin = pin; save(st); let ok = 0, ko = 0; const t0 = Date.now();
+    await pool(st.users, 12, async u => { try { const r = await call(u, 'join', { name: u.name, pin }); u.num = r.me.num; ok++; } catch (e) { ko++; if (ko < 3) console.log('  refus : ' + u.name + ' → ' + (e.message === 'closed' ? 'inscriptions closes (concours terminé ou étape > 1 : réinitialisez-le dans la régie)' : e.message === 'no-event' ? 'aucun concours actif' : e.code + ' ' + e.message)); } process.stdout.write('\r  inscrits : ' + ok + '  (refus : ' + ko + ')'); await sleep(rnd(0, 250)); });
     save(st); console.log('\nOK : ' + ok + ' inscriptions au concours « ' + ev.name + ' » en ' + ((Date.now() - t0) / 1000).toFixed(0) + ' s' + (ko ? ', ' + ko + ' refus' : '') + '.');
   } else if (cmd === 'play') {
     const stage = Number(process.argv[3]), dur = Number(process.argv[4] || 150), t0 = Date.now();
