@@ -52,8 +52,14 @@
     const err = document.getElementById('ccErr'); err.hidden = true;
     if (name.length < 2) { err.textContent = 'Indiquez votre nom et prénom(s).'; err.hidden = false; return; }
     const btn = document.getElementById('ccJoin'); btn.disabled = true; btn.textContent = 'Inscription…';
-    try { const r = await B.concours('join', { name, pin, phone }); sync(r); me = r.me; store.set('quizName', name); render(); }
-    catch (e) { const c = errCode(e), m = errMsg(e); err.textContent = c === 'permission-denied' || m === 'pin' ? 'Code d\'accès incorrect.' : m === 'closed' ? 'Les inscriptions sont closes : la première épreuve est terminée.' : m === 'no-event' ? 'Aucun concours n\'est ouvert.' : 'Inscription impossible : ' + m; err.hidden = false; btn.disabled = false; btn.textContent = 'Rejoindre le concours'; }
+    // Toute la salle s'inscrit en même temps : une erreur passagère du serveur est réessayée automatiquement (jusqu'à 6 fois).
+    let lastErr = null, r = null;
+    for (let i = 0; i < 6 && !r; i++) {
+      try { r = await B.concours('join', { name, pin, phone }); }
+      catch (e) { lastErr = e; const c = errCode(e); if (!(c === 'internal' || c === 'unavailable' || c === 'aborted' || c === 'deadline-exceeded' || c === 'resource-exhausted' || c === 'unknown')) break; btn.textContent = 'Inscription… (nouvelle tentative ' + (i + 1) + ')'; await new Promise(res => setTimeout(res, 500 * (i + 1) + Math.random() * 800)); }
+    }
+    try { if (!r) throw lastErr; sync(r); me = r.me; store.set('quizName', name); render(); }
+    catch (e) { const c = errCode(e), m = errMsg(e); err.textContent = c === 'permission-denied' || m === 'pin' ? 'Code d\'accès incorrect.' : m === 'closed' ? 'Les inscriptions sont closes : la première épreuve est terminée.' : m === 'no-event' ? 'Aucun concours n\'est ouvert.' : m === 'retry' || c === 'internal' || c === 'unavailable' ? 'Le serveur est très sollicité : appuyez de nouveau sur « Rejoindre le concours ».' : 'Inscription impossible : ' + m; err.hidden = false; btn.disabled = false; btn.textContent = 'Rejoindre le concours'; }
   }
   async function start() {
     const btn = document.getElementById('ccStart'); if (btn) { btn.disabled = true; btn.textContent = 'Chargement des questions…'; }

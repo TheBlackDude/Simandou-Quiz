@@ -4,7 +4,8 @@
    - administrateurs (connexion Google + admins/{email}) : list, create, update, activate, open, block, unblock, close,
      next, back, qualify, reset, delete.
    Données : events/{id} (état public de l'épreuve, lu en temps réel par les navigateurs), events/{id}/participants/{uid},
-   events/{id}/attempts/{uid_étape}, events/{id}/private/pin (code d'accès), events/{id}/meta/counter (numéros).
+   events/{id}/attempts/{uid_étape}, events/{id}/private/pin (code d'accès), events/{id}/meta/counter (nombre d'inscrits),
+   events/{id}/numbers/{n} (un document par numéro de participant, créé sans verrou).
    Règles : 1 tentative par appareil et par étape ; envoi refusé hors statut « open », après la fin du compte à rebours
    (tolérance réseau GRACE_MS pour les envois automatiques partis à zéro) ou sans qualification pour l'étape ;
    classement = score décroissant puis temps croissant (mesuré par le serveur entre start et submit).
@@ -31,6 +32,7 @@ module.exports = function (ctx) {
   const OPTS = 4, flat = perms => [].concat(...perms), permOf = a => Array.from({ length: a.order.length }, (_, i) => a.perm.slice(i * OPTS, i * OPTS + OPTS));
   const isQualified = (ev, uid, k) => k === 0 || (((ev.qualified || {})[k]) || []).indexOf(uid) > -1;
   const fail = (code, msg) => new HttpsError(code, msg);
+  const transient = e => e && (e.code === 10 || e.code === 4 || e.code === 14 || /ABORTED|contention|lock timeout|DEADLINE_EXCEEDED|UNAVAILABLE/i.test(String(e.message || '')));
   const stageOf = (ev, k) => { const s = (ev.stages || [])[k]; if (!s) throw fail('failed-precondition', 'Étape inconnue.'); return s; };
   const attView = a => a ? { stage: a.stage, quiz: a.quiz, started: true, startedMs: a.startedMs, submitted: !!a.submitted, ok: a.submitted ? a.ok : null, tot: a.tot, ms: a.submitted ? a.ms : null, rank: a.rank || null, auto: !!a.auto, answered: a.answered === undefined ? null : a.answered } : null;
 
@@ -58,15 +60,24 @@ module.exports = function (ctx) {
     const pin = (pinDoc.exists && pinDoc.get('pin')) || '';
     if (pin && cleanPin(d.pin) !== pin) throw fail('permission-denied', 'pin');
     const pRef = evRef(ev.id).collection('participants').doc(uid), cRef = evRef(ev.id).collection('meta').doc('counter');
-    const me = await db.runTransaction(async tx => {
-      const [ps, cs] = await Promise.all([tx.get(pRef), tx.get(cRef)]);
-      if (ps.exists) return ps.data();
-      const num = ((cs.exists && cs.get('n')) || 0) + 1;
+    // Numérotation sans verrou : chaque numéro est un document events/{id}/numbers/{n} créé en « create » (échoue s'il existe),
+    // dans le même lot que la fiche du participant et l'incrément du compteur. Aucune transaction : toute la salle peut s'inscrire
+    // au même instant sans contention ; en cas de collision sur un numéro, on réessaie avec le suivant.
+    const ps = await pRef.get(); if (ps.exists) return { me: ps.data(), event: ev, now: Date.now() };
+    let num = await joinedCount(ev.id);
+    for (let i = 0; i < 60; i++) {
+      num += 1;
       const p = { uid, num, name, phone, joinedMs: Date.now(), joinedAt: ts() };
-      tx.set(cRef, { n: num, updatedAt: ts() }, { merge: true }); tx.set(pRef, p);
-      return p;
-    });
-    return { me, event: ev, now: Date.now() };
+      const b = db.batch();
+      b.create(evRef(ev.id).collection('numbers').doc(String(num)), { uid, at: ts() }); b.create(pRef, p); b.set(cRef, { n: FieldValue.increment(1), updatedAt: ts() }, { merge: true });
+      try { await b.commit(); return { me: p, event: ev, now: Date.now() }; }
+      catch (e) {
+        if (e.code !== 6 && !/ALREADY_EXISTS/i.test(String(e.message || ''))) { if (transient(e)) { await new Promise(r => setTimeout(r, 60 + Math.random() * 240)); continue; } throw e; }
+        const again = await pRef.get(); if (again.exists) return { me: again.data(), event: ev, now: Date.now() }; // double clic
+        if (i % 3 === 2) num = Math.max(num, await joinedCount(ev.id)); // compteur relu : on saute les numéros déjà pris
+      }
+    }
+    throw fail('unavailable', 'retry');
   }
   function checkPlayable(ev, uid, k) {
     if (ev.status === 'waiting') throw fail('failed-precondition', 'waiting');
@@ -214,7 +225,7 @@ module.exports = function (ctx) {
     return { ok: true, name: s.docs[0].get('name'), now: Date.now() };
   }
   async function wipe(id) {
-    for (const col of ['participants', 'attempts']) {
+    for (const col of ['participants', 'attempts', 'numbers']) {
       for (;;) { const s = await evRef(id).collection(col).limit(400).get(); if (s.empty) break; const b = db.batch(); s.docs.forEach(x => b.delete(x.ref)); await b.commit(); }
     }
     await evRef(id).collection('meta').doc('counter').set({ n: 0, updatedAt: ts() });
