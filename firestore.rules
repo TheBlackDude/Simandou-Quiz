@@ -11,14 +11,15 @@ service cloud.firestore {
     // Chaque appareil peut lire son propre profil et sa progression ; tout le reste passe par les Cloud Functions.
     match /users/{uid} { allow read: if request.auth != null && request.auth.uid == uid; allow write: if false; }
     match /progress/{id} { allow read: if request.auth != null && id.matches('^' + request.auth.uid + '_.*'); allow write: if false; }
-    // Concours en direct : l'état de l'épreuve est lu en temps réel par les participants ; les tentatives par leur auteur
-    // et par les administrateurs (écran de projection) ; le code d'accès n'est jamais lisible. Écritures : Cloud Functions.
+    // Concours en direct : l'état de l'épreuve est lu en temps réel par les participants ; les tentatives (qui portent le
+    // score en direct) uniquement par les administrateurs (écran de projection) ; le code d'accès n'est jamais lisible par
+    // un navigateur. Écritures : Cloud Functions.
     match /events/{ev} {
       allow get: if request.auth != null;
       allow list: if isAdmin();
       allow write: if false;
       match /participants/{uid} { allow read: if request.auth != null && (request.auth.uid == uid || isAdmin()); allow write: if false; }
-      match /attempts/{id} { allow read: if request.auth != null && (id.matches('^' + request.auth.uid + '_.*') || isAdmin()); allow write: if false; }
+      match /attempts/{id} { allow read: if isAdmin(); allow write: if false; }
       match /meta/{doc} { allow read: if isAdmin(); allow write: if false; }
       match /private/{doc} { allow read, write: if false; }
     }

@@ -149,9 +149,9 @@ jamais `attempts`/`leaderboard`) : le quiz public continue de fonctionner normal
 
 | Page | Qui | Rôle |
 |---|---|---|
-| `https://quiz.guineen68.com/concours` | participants | inscription (code d'accès + nom), attente du signal, épreuve chronométrée, score, rang, qualification |
-| `https://quiz.guineen68.com/admin` | administrateur | régie : créer / activer un concours, **Démarrer 10 · 7 · 5 min** (ou durée libre), **Bloquer / Débloquer**, **Clôturer l'étape et qualifier**, **Étape suivante**, repêchage par numéro, réinitialiser |
-| `https://quiz.guineen68.com/direct` | administrateur (vidéoprojecteur) | classement en temps réel, compte à rebours géant, compteurs (inscrits, en lice, en cours, ont terminé) ; à la fin de la finale, **podium + certificats des lauréats** avec bouton *Enregistrer / Imprimer (PDF)* ; bouton *Plein écran* |
+| `https://quiz.guineen68.com/concours` | participants | inscription (code d'accès + nom), attente du signal, épreuve chronométrée (20 questions), score, rang, qualification |
+| `https://quiz.guineen68.com/admin` | administrateur | régie : créer / activer un concours, **code d'accès affiché**, **Démarrer 10 · 7 · 5 min** (ou durée libre), **Bloquer / Débloquer**, **Clôturer l'étape et qualifier**, **Étape suivante**, repêchage par numéro, réinitialiser ; score en direct de chaque participant |
+| `https://quiz.guineen68.com/direct` | administrateur (vidéoprojecteur) | pendant les inscriptions : **lien et code d'accès en grand** ; pendant l'épreuve : **score en direct de chaque participant** (une pastille par question : verte juste, rouge fausse, grise sans réponse ; nombre de réponses ; chrono qui tourne ; ✓ quand il a envoyé), compte à rebours géant, compteurs ; à la clôture : classement officiel ; à la fin de la finale, **podium + certificats des lauréats** avec bouton *Enregistrer / Imprimer (PDF)* ; bouton *Plein écran* |
 
 ### Règles appliquées par le serveur (Cloud Function `concours`)
 
@@ -167,10 +167,19 @@ jamais `attempts`/`leaderboard`) : le quiz public continue de fonctionner normal
   À zéro, le téléphone de chaque participant **envoie automatiquement les réponses déjà données** (les questions sans réponse
   comptent zéro) ; 12 s plus tard la régie **clôture et qualifie automatiquement** ; en finale, les certificats apparaissent
   aussitôt sur l'écran de projection (moins de 15 s après zéro).
-- Chaque participant reçoit les 40 questions **dans un ordre qui lui est propre, options mélangées** (le voisin ne peut pas
+- **20 questions par épreuve** : chaque quiz garde ses 40 questions sur le site public, mais le concours n'utilise que les
+  20 retenues dans `build/concours_selection.py` (les plus directement liées à l'indépendance et à l'avenir de la Guinée ;
+  demande du Ministre du 27 septembre). Changer la sélection : modifier ce fichier, `npm run build`, redéployer les fonctions.
+- Chaque participant reçoit ces questions **dans un ordre qui lui est propre, options mélangées** (le voisin ne peut pas
   copier « B, C, A… ») ; la correction se fait côté serveur, aucun corrigé n'est envoyé au navigateur.
-- Code d'accès à 4 chiffres (affiché dans la salle) pour empêcher les inscriptions extérieures ; numéro de participant
-  (N° 001, 002…) affiché à l'écran pour distinguer les homonymes ; téléphone facultatif pour joindre les lauréats.
+- **Score en direct** : après chaque réponse, le téléphone envoie l'état de ses réponses (action `progress`) ; le serveur
+  corrige et l'écran de projection affiche aussitôt, pour chaque participant, ses réponses justes / fausses, son nombre de
+  réponses, son score et son chrono. Le participant ne voit rien de tout cela avant son envoi final (les tentatives ne sont
+  lisibles que par les administrateurs) ; le classement officiel reste celui de la clôture (score final, puis temps).
+- Code d'accès (4 chiffres par défaut, jusqu'à 8) pour empêcher les inscriptions extérieures : il est choisi à la création,
+  **affiché dans la régie** et projeté en grand sur `/direct` tant que les inscriptions sont ouvertes ; modifiable via
+  **Modifier** (champ vide = inchangé). Numéro de participant (N° 001, 002…) affiché à l'écran pour distinguer les
+  homonymes ; téléphone facultatif pour joindre les lauréats.
 - Repêchage : si un appareil tombe en panne, le participant se réinscrit sur un autre (nouveau numéro) et l'administrateur
   le repêche pour l'étape en cours avec son nouveau numéro.
 
@@ -179,8 +188,10 @@ jamais `attempts`/`leaderboard`) : le quiz public continue de fonctionner normal
 1. `/admin` → **Nouveau concours** : nom, code d'accès, étapes (par défaut Histoire → 100, CNRD → 20, Armée → 10,
    Simandou → 5 lauréats ; pour un test : 6, 3 puis 2 par exemple) → **Créer** → **Activer**. Un seul concours est actif à la fois.
 2. Ouvrir `/direct` sur l'ordinateur relié au vidéoprojecteur (connexion Google administrateur), *Plein écran*.
-3. Les participants ouvrent `quiz.guineen68.com/concours`, saisissent le code et leur nom → « En attente du signal ».
-4. **Démarrer · 10 min** (ou 7, 5). Les téléphones affichent le compte à rebours et *Commencer*.
+3. Les participants ouvrent `quiz.guineen68.com/concours` (lien et code projetés sur `/direct`), saisissent le code et
+   leur nom → « En attente du signal ».
+4. **Démarrer · 10 min** (ou 7, 5 ; avec 20 questions, 5 à 7 min suffisent). Les téléphones affichent le compte à rebours
+   et *Commencer* ; l'écran de projection montre les scores évoluer réponse après réponse.
 5. À zéro (ou après **Clôturer l'étape et qualifier**) : les N premiers sont qualifiés → **Étape suivante** → recommencer au 4.
 6. Après la finale : podium et certificats sur `/direct` ; **Enregistrer / Imprimer** ouvre la boîte d'impression
    (choisir « Enregistrer au format PDF », A4 paysage).
@@ -193,8 +204,8 @@ jamais `attempts`/`leaderboard`) : le quiz public continue de fonctionner normal
   signale « Unable to set the invoker for the IAM policy », lancer une fois `sh tools/grant_invoker_concours.sh`.
 - Tests automatiques : `cd functions && npm test` (unitaires) et
   `npx firebase emulators:exec --only functions,firestore --project demo-gouvernement-qcm "node tools/test_concours_e2e.js"`
-  (10 participants simulés, 23 vérifications : inscription, code, démarrage, envoi, blocage, clôture, qualification,
-  repêchage, égalité départagée au temps, expiration, finale, retour, réinitialisation).
+  (10 participants simulés, 25 vérifications : inscription, code, démarrage, score en direct, envoi, blocage, clôture,
+  qualification, repêchage, égalité départagée au temps, expiration, finale, retour, réinitialisation).
 - Test manuel dans l'émulateur : `emulators: true` dans `docs/js/config.js` (à retirer ensuite),
   `npx firebase emulators:start --only functions,firestore,auth,hosting --project gouvernement-qcm`,
   `GCLOUD_PROJECT=gouvernement-qcm node tools/seed_emulator_admin.js ousmane@mudupay.com`, puis http://127.0.0.1:5050/admin.

@@ -1,7 +1,9 @@
 /* Gouvernement QCM — page participant du concours en direct (/concours).
    Le participant rejoint l'épreuve active (code d'accès + nom), attend le signal de l'organisateur, répond aux questions
    dans le temps imparti, puis voit son score, son rang et sa qualification. Tout est décidé par le serveur (Cloud Function
-   « concours ») ; l'état de l'épreuve (étape, statut, compte à rebours) arrive en temps réel (events/{id}). */
+   « concours ») ; l'état de l'épreuve (étape, statut, compte à rebours) arrive en temps réel (events/{id}).
+   Après chaque réponse, l'état courant des réponses est envoyé au serveur (action progress) pour l'affichage du score
+   en direct sur l'écran de projection ; le participant, lui, ne voit rien avant l'envoi final. */
 (function () {
   'use strict';
   const app = document.getElementById('app');
@@ -15,7 +17,7 @@
   const errMsg = e => String((e && e.message) || e || '');
   const GRACE = 8000;
 
-  let B = null, ev = null, me = null, history = [], offset = 0, unwatch = null, uid = '';
+  let B = null, ev = null, me = null, history = [], offset = 0, unwatch = null, uid = '', nq = 20;
   let quiz = null, answers = [], idx = 0, submitted = null, submitting = false, confirmFinish = false, note = '', tick = null;
   const now = () => Date.now() + offset;
   const sync = r => { if (r && typeof r.now === 'number') offset = r.now - Date.now(); };
@@ -33,7 +35,7 @@
   }
   async function refresh() {
     const r = await B.concours('state'); sync(r);
-    ev = r.event; me = r.me; history = r.attempts || [];
+    ev = r.event; me = r.me; history = r.attempts || []; if (r.nq) nq = r.nq;
     if (ev && !unwatch) unwatch = B.watchEvent(ev.id, onEvent, e => console.warn('Écoute indisponible', e));
     if (!ev && unwatch) { unwatch(); unwatch = null; }
     render();
@@ -41,8 +43,8 @@
   function onEvent(e) {
     const prev = ev; ev = e;
     if (!ev) { if (unwatch) { unwatch(); unwatch = null; } refresh().catch(console.warn); return; }
-    if (!prev || prev.stage !== ev.stage) { quiz = null; answers = []; idx = 0; submitted = null; confirmFinish = false; note = ''; }
-    if (prev && prev.status !== ev.status && (ev.status === 'closed' || ev.status === 'finished')) B.concours('state').then(r => { sync(r); history = r.attempts || history; me = r.me || me; render(); }).catch(console.warn);
+    if (!prev || prev.stage !== ev.stage) { quiz = null; answers = []; idx = 0; submitted = null; confirmFinish = false; note = ''; dropProgress(); }
+    if (prev && prev.status !== ev.status && (ev.status === 'closed' || ev.status === 'finished')) B.concours('state').then(r => { sync(r); history = r.attempts || history; me = r.me || me; if (r.nq) nq = r.nq; render(); }).catch(console.warn);
     render();
   }
   async function join() {
@@ -50,8 +52,14 @@
     const err = document.getElementById('ccErr'); err.hidden = true;
     if (name.length < 2) { err.textContent = 'Indiquez votre nom et prénom(s).'; err.hidden = false; return; }
     const btn = document.getElementById('ccJoin'); btn.disabled = true; btn.textContent = 'Inscription…';
-    try { const r = await B.concours('join', { name, pin, phone }); sync(r); me = r.me; store.set('quizName', name); render(); }
-    catch (e) { const c = errCode(e), m = errMsg(e); err.textContent = c === 'permission-denied' || m === 'pin' ? 'Code d\'accès incorrect.' : m === 'closed' ? 'Les inscriptions sont closes : la première épreuve est terminée.' : m === 'no-event' ? 'Aucun concours n\'est ouvert.' : 'Inscription impossible : ' + m; err.hidden = false; btn.disabled = false; btn.textContent = 'Rejoindre le concours'; }
+    // Toute la salle s'inscrit en même temps : une erreur passagère du serveur est réessayée automatiquement (jusqu'à 6 fois).
+    let lastErr = null, r = null;
+    for (let i = 0; i < 6 && !r; i++) {
+      try { r = await B.concours('join', { name, pin, phone }); }
+      catch (e) { lastErr = e; const c = errCode(e); if (!(c === 'internal' || c === 'unavailable' || c === 'aborted' || c === 'deadline-exceeded' || c === 'resource-exhausted' || c === 'unknown')) break; btn.textContent = 'Inscription… (nouvelle tentative ' + (i + 1) + ')'; await new Promise(res => setTimeout(res, 500 * (i + 1) + Math.random() * 800)); }
+    }
+    try { if (!r) throw lastErr; sync(r); me = r.me; store.set('quizName', name); render(); }
+    catch (e) { const c = errCode(e), m = errMsg(e); err.textContent = c === 'permission-denied' || m === 'pin' ? 'Code d\'accès incorrect.' : m === 'closed' ? 'Les inscriptions sont closes : la première épreuve est terminée.' : m === 'no-event' ? 'Aucun concours n\'est ouvert.' : m === 'retry' || c === 'internal' || c === 'unavailable' ? 'Le serveur est très sollicité : appuyez de nouveau sur « Rejoindre le concours ».' : 'Inscription impossible : ' + m; err.hidden = false; btn.disabled = false; btn.textContent = 'Rejoindre le concours'; }
   }
   async function start() {
     const btn = document.getElementById('ccStart'); if (btn) { btn.disabled = true; btn.textContent = 'Chargement des questions…'; }
@@ -66,7 +74,7 @@
     return { waiting: 'L\'épreuve n\'a pas encore démarré.', blocked: 'L\'épreuve est bloquée par l\'organisateur.', closed: 'L\'épreuve est terminée.', expired: 'Le temps imparti est écoulé.', 'not-qualified': 'Vous n\'êtes pas qualifié·e pour cette étape.', 'not-joined': 'Inscription introuvable : rejoignez d\'abord le concours.', done: 'Vous avez déjà envoyé vos réponses pour cette étape.', 'no-event': 'Aucun concours n\'est ouvert.' }[m] || 'Impossible de démarrer : ' + m;
   }
   async function submit(auto) {
-    if (!quiz || submitted || submitting) return; submitting = true; confirmFinish = false; render();
+    if (!quiz || submitted || submitting) return; submitting = true; confirmFinish = false; dropProgress(); render();
     const payload = { answers: answers.map(a => Number.isInteger(a) ? a : null), stage: quiz.stage, auto: !!auto };
     let lastErr = null;
     for (let i = 0; i < 4 && !submitted; i++) {
@@ -120,7 +128,7 @@
     if (quiz && ev.status === 'open') return question();
     // en attente / prêt à démarrer
     const open = ev.status === 'open', blocked = ev.status === 'blocked', closed = ev.status === 'closed';
-    return show('<div class="card">' + head + who + '<div class="eyebrow">' + esc(title) + ' · 40 questions</div>' +
+    return show('<div class="card">' + head + who + '<div class="eyebrow">' + esc(title) + ' · ' + nq + ' questions</div>' +
       (closed ? '<h2 class="h2">Étape clôturée</h2><p>Vous n\'avez pas envoyé de réponses à cette étape.</p>' :
        blocked ? '<h2 class="h2">Épreuve bloquée</h2><p>L\'organisateur a bloqué l\'épreuve. Attendez la reprise.</p>' :
        open ? (expired() ? '<h2 class="h2">Temps écoulé</h2><p>Le compte à rebours est terminé : il n\'est plus possible de commencer.</p>' :
@@ -154,11 +162,24 @@
   }
   function answer(i) {
     if (!quiz || submitting || submitted) return;
-    answers[idx] = i; persist();
+    answers[idx] = i; persist(); pushProgress();
     const btns = app.querySelectorAll('.opt'); btns.forEach((b, k) => b.classList.toggle('chosen', k === i));
     if (idx < quiz.tot - 1) setTimeout(() => { if (quiz && !submitted) { idx++; persist(); question(); } }, 180); else question();
   }
   function persist() { store.set(key(), JSON.stringify({ answers, idx })); }
+
+  /* ---------- score en direct : après chaque réponse, l'état des réponses part au serveur (écran de projection).
+     Envoi regroupé (600 ms), un seul appel à la fois, silencieux en cas d'échec : l'envoi final fait foi. ---------- */
+  let progTimer = null, progBusy = false, progDirty = false;
+  function pushProgress() { progDirty = true; if (!progTimer) progTimer = setTimeout(sendProgress, 600); }
+  function dropProgress() { progDirty = false; if (progTimer) { clearTimeout(progTimer); progTimer = null; } }
+  async function sendProgress() {
+    progTimer = null; if (!quiz || submitted || submitting || progBusy || !progDirty) return;
+    progDirty = false; progBusy = true;
+    try { const r = await B.concours('progress', { answers: answers.map(a => Number.isInteger(a) ? a : null), stage: quiz.stage }); sync(r); }
+    catch (e) { /* ignoré : la prochaine réponse ou l'envoi final rattrape */ }
+    finally { progBusy = false; if (progDirty && quiz && !submitted && !submitting) pushProgress(); }
+  }
   function pad3(n) { return String(n).padStart(3, '0'); }
   function show(html) { app.innerHTML = html; window.scrollTo({ top: 0 }); }
 

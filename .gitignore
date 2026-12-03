@@ -11,3 +11,5 @@ firebase-debug.log
 *.log
 functions/*.local
 tools/service-account*.json
+tools/.sim_prod_tokens.json
+tools/.sim_emu_tokens.json
